@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask your PDFs</title>
+<style>
+  :root { --ink:#1d2433; --muted:#5d6676; --line:#e3e6ec; --accent:#2457d6; --bg:#f6f7f9; --warn:#9a5b00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  form { display:flex; gap:8px; }
+  input[type=text] { flex:1; padding:12px 14px; font-size:16px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { padding: 0 18px; font-size:15px; border:0; border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .examples { margin: 10px 0 28px; display:flex; flex-wrap:wrap; gap:6px; }
+  .examples button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:5px 10px; font-size:13px; border-radius:999px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px 22px; margin-bottom:16px; }
+  .answer { font-size:17px; }
+  .answer sup a { color:var(--accent); text-decoration:none; font-weight:600; padding:0 1px; }
+  .notfound { color: var(--warn); }
+  .sources h2, .docs h2 { font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  .src { padding:10px 0; border-top:1px solid var(--line); }
+  .src:first-of-type { border-top:0; }
+  .src.flash { background:#eef3ff; }
+  .src .meta { font-size:14px; font-weight:600; }
+  .src .meta a { color:var(--accent); }
+  .src .snip { font-size:14px; color:var(--muted); margin-top:3px; }
+  .docs ul { margin:0; padding-left:18px; color:var(--muted); font-size:14px; }
+  .err { color:#b42318; }
+  footer { color:var(--muted); font-size:13px; margin-top:28px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ask your PDFs</h1>
+  <p class="sub">Answers come only from the documents below, with the page each answer came from.</p>
+
+  <form id="f">
+    <input id="q" type="text" placeholder="e.g. How many days of annual leave do I get?" autocomplete="off" maxlength="500" required>
+    <button id="go" type="submit">Ask</button>
+  </form>
+  <div class="examples" id="examples"></div>
+
+  <div id="out"></div>
+
+  <section class="card docs"><h2>Documents</h2><ul id="docs"><li>Loading…</li></ul></section>
+  <footer id="foot"></footer>
+</main>
+<script>
+const EXAMPLES = [
+  "How many days of annual leave do I get?",
+  "Who approves an expense of 5,000,000 VND?",
+  "What should I do if my laptop is stolen?",
+  "Can I work from home?",
+  "What is the company's parental leave policy?"
+];
+const $ = id => document.getElementById(id);
+const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+EXAMPLES.forEach(t => {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = t;
+  b.onclick = () => { $("q").value = t; ask(); };
+  $("examples").appendChild(b);
+});
+
+async function ask() {
+  const q = $("q").value.trim();
+  if (q.length < 3) return;
+  $("go").disabled = true; $("go").textContent = "Thinking…";
+  $("out").innerHTML = "";
+  try {
+    const r = await fetch("/api/ask", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({question:q})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    render(data);
+  } catch (e) {
+    $("out").innerHTML = `<div class="card err">Something went wrong: ${esc(String(e.message || e))}</div>`;
+  } finally {
+    $("go").disabled = false; $("go").textContent = "Ask";
+  }
+}
+
+function render(d) {
+  if (!d.found) {
+    $("out").innerHTML = `<div class="card answer notfound">${esc(d.answer)}</div>`;
+    return;
+  }
+  // turn [2] into a clickable superscript that jumps to source 2
+  const html = esc(d.answer).replace(/\[(\d+)\]/g, (m, n) => `<sup><a href="#src-${n}" data-n="${n}">[${n}]</a></sup>`);
+  const srcs = d.sources.map(s => `
+    <div class="src" id="src-${s.n}">
+      <div class="meta">[${s.n}] ${esc(s.file)}, page ${s.page} ·
+        <a href="/files/${encodeURIComponent(s.file)}#page=${s.page}" target="_blank" rel="noopener">open page</a></div>
+      <div class="snip">${esc(s.snippet)}…</div>
+    </div>`).join("");
+  $("out").innerHTML = `<div class="card answer">${html}</div><div class="card sources"><h2>Sources</h2>${srcs}</div>`;
+  $("out").querySelectorAll("sup a").forEach(a => a.onclick = () => {
+    const el = $("src-" + a.dataset.n); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200);
+  });
+}
+
+$("f").onsubmit = e => { e.preventDefault(); ask(); };
+
+fetch("/api/documents").then(r => r.json()).then(list => {
+  $("docs").innerHTML = list.length
+    ? list.map(d => `<li><a href="/files/${encodeURIComponent(d.file)}" target="_blank" rel="noopener">${esc(d.file)}</a> · ${d.pages_indexed} pages</li>`).join("")
+    : "<li>No PDFs found in the documents folder.</li>";
+});
+fetch("/api/health").then(r => r.json()).then(h => {
+  $("foot").textContent = `Model provider: ${h.provider} · ${h.chunks} indexed passages`;
+});
+</script>
+</body>
+</html>
